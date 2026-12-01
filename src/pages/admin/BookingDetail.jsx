@@ -2,7 +2,7 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { useCallback, useEffect, useState } from 'react';
 import {
   ArrowLeft, MapPin, Package, IndianRupee, Calendar, Phone,
-  CheckCircle, XCircle, Truck, PlayCircle, ClipboardList, FileText, Navigation,
+  CheckCircle, XCircle, Truck, PlayCircle, ClipboardList, FileText, Navigation, Route,
 } from 'lucide-react';
 import { useApi } from '../../hooks/useApi';
 import { bookingService, bookingOpsService, adminService, vehicleService, vehicleCatalogService } from '../../services';
@@ -648,6 +648,18 @@ export default function BookingDetail() {
       : []),
     { icon: MapPin, label: 'Drop', value: booking.dropAddress },
     { icon: Package, label: 'Vehicle Class', value: `${booking.vehicleClass} · ${booking.tripType}` },
+    // Road distance the fare was quoted on. The backend stores it on the
+    // booking as distanceKm (a Prisma Decimal, so it arrives as a string,
+    // e.g. "152.40"); for a round trip it is the total of both legs.
+    // durationMinutes is the matching drive-time estimate.
+    ...(Number(booking.distanceKm) > 0 ? [{
+      icon: Route,
+      label: 'Estimated KM',
+      value: `${Math.round(Number(booking.distanceKm))} km${
+        Number(booking.durationMinutes) > 0
+          ? ` · ~${Math.floor(booking.durationMinutes / 60) ? `${Math.floor(booking.durationMinutes / 60)}h ` : ''}${booking.durationMinutes % 60}m`
+          : ''}`,
+    }] : []),
     { icon: IndianRupee, label: 'Fare', value: formatCurrency(fare) },
     // Promo or staff discount, as saved when the booking was priced.
     ...(booking.fareBasis?.discount ? [{
