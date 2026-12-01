@@ -7,7 +7,7 @@
  * The key is `available`, not `vehicles`. Changed line:
  *   board.data?.vehicles?.vehicles  →  board.data?.vehicles?.available
  */
-import { useState, useCallback, useEffect, useRef } from 'react';
+import { Fragment, useState, useCallback, useEffect, useRef } from 'react';
 import { Truck, Radio, AlertCircle, User, RefreshCw, UserPlus, ChevronDown, PlusCircle } from 'lucide-react';
 import PageHeader   from '../../components/ui/PageHeader';
 import Card         from '../../components/ui/Card';
@@ -141,6 +141,25 @@ export default function Dispatch() {
 
   const pendingBookings = board.data?.pending?.bookings || [];
   const liveTrips       = board.data?.live?.trips || [];
+
+  // Upcoming bookings first, soonest pickup at the top. The backend returns
+  // the queue oldest-pickup-first, so bookings whose pickup time had already
+  // passed sat above the ones dispatch actually has to act on next. Those
+  // past-pickup bookings now go below, most recent first, under their own
+  // divider — still visible, never hidden.
+  const pickupMs = (b) => {
+    const t = new Date(b.pickupAt).getTime();
+    return Number.isNaN(t) ? Infinity : t;
+  };
+  const nowMs = Date.now();
+  const upcomingPending = pendingBookings
+    .filter((b) => pickupMs(b) >= nowMs)
+    .sort((a, b) => pickupMs(a) - pickupMs(b));
+  const pastPending = pendingBookings
+    .filter((b) => pickupMs(b) < nowMs)
+    .sort((a, b) => pickupMs(b) - pickupMs(a));
+  const orderedPending = [...upcomingPending, ...pastPending];
+  const firstPastId = pastPending[0]?.id;
 
   // FIXED: backend returns `available`, not `vehicles`, inside the vehicles object
   // dispatch.service.board() → { vehicles: { count, available: [...] } }
@@ -572,14 +591,24 @@ export default function Dispatch() {
         </Card>
       ) : (
         <div className="space-y-3">
-          {pendingBookings.map((b) => {
+          {orderedPending.map((b) => {
             const a               = assignments[b.id] || {};
             const matchingVehicles = vehiclesForBooking(b);
             const availableDrivers = driversForBooking();
             const isDone          = a.done;
 
             return (
-              <Card key={b.id}>
+              <Fragment key={b.id}>
+              {b.id === firstPastId && (
+                <div className="flex items-center gap-3 mt-4 mb-2">
+                  <div style={{ flex: 1, height: 1, backgroundColor: '#E5E7EB' }} />
+                  <span className="text-xs font-semibold" style={{ color: '#B45309' }}>
+                    PICKUP TIME PASSED — STILL UNASSIGNED
+                  </span>
+                  <div style={{ flex: 1, height: 1, backgroundColor: '#E5E7EB' }} />
+                </div>
+              )}
+              <Card>
                 <div className="flex flex-col gap-3">
                   <div className="flex items-start justify-between gap-2 flex-wrap">
                     <div className="flex-1 min-w-0">
@@ -803,6 +832,7 @@ export default function Dispatch() {
                   )}
                 </div>
               </Card>
+              </Fragment>
             );
           })}
 
