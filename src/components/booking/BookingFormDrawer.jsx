@@ -18,7 +18,7 @@
  * Props: open, onClose, onCreated(booking, { confirmed }), initialCustomer ({ userId, name, phone })
  */
 import { useEffect, useMemo, useState } from 'react';
-import { Search, UserPlus, X, Users, BadgePercent } from 'lucide-react';
+import { Search, UserPlus, X, Users, BadgePercent, Plus } from 'lucide-react';
 import Drawer    from '../ui/Drawer';
 import FormField from '../ui/FormField';
 import Input     from '../ui/Input';
@@ -48,6 +48,11 @@ const PAYMENT_MODES = [
   { value: 'FULL',    label: 'Full payment now (payment link)' },
 ];
 const RENTAL_HOURS = [2, 4, 6, 8, 10, 12].map((h) => ({ value: String(h), label: `${h} hours` }));
+// Multi-city: stops between pickup and drop, as on the website and the rider app.
+// One-way and round trips only (a rental has no route; an airport run is A→B).
+// Same limit as the website's booking form; the backend accepts up to 10.
+const MAX_STOPS = 4;
+const STOP_TRIP_TYPES = new Set(['ONE_WAY', 'ROUND_TRIP']);
 
 const pad = (n) => String(n).padStart(2, '0');
 function defaultWhen() {
@@ -60,6 +65,7 @@ function defaultWhen() {
 
 const EMPTY = () => ({
   tripType: 'ONE_WAY', pickup: '', drop: '', ...defaultWhen(), returnDate: '', rentalHours: '4',
+  stops: [], dropDate: '', // multi-city stops (addresses) · the date a one-way multi-city trip ends
   vehicleClass: '', paymentMode: 'ZERO', notes: '',
   otherTraveller: false, travellerName: '', travellerPhone: '', confirmNow: true,
   // Discount: 'NONE' | 'PROMO' (an existing promo code) | 'CUSTOM' (staff gives ₹ or % off)
@@ -191,6 +197,14 @@ export default function BookingFormDrawer({ open, onClose, onCreated, initialCus
   }, [open]);
 
   const hourly = v.tripType === 'HOURLY';
+  const stopsAllowed = STOP_TRIP_TYPES.has(v.tripType);
+  const filledStops = stopsAllowed ? v.stops.map((x) => x.trim()).filter((x) => x.length >= 3) : [];
+  // A one-way trip with stops can end on a later day, so the backend needs its end date.
+  const needsDropDate = v.tripType === 'ONE_WAY' && filledStops.length > 0;
+  const stopsKey = filledStops.join('|');
+  const setStop = (i, x) => setV((s) => ({ ...s, stops: s.stops.map((y, j) => (j === i ? x : y)) }));
+  const addStop = () => setV((s) => (s.stops.length >= MAX_STOPS ? s : { ...s, stops: [...s.stops, ''] }));
+  const removeStop = (i) => setV((s) => ({ ...s, stops: s.stops.filter((_, j) => j !== i) }));
   const pickupAtIso = useMemo(() => {
     if (!v.date || !v.time) return null;
     const d = new Date(`${v.date}T${v.time}:00`);
@@ -210,6 +224,7 @@ export default function BookingFormDrawer({ open, onClose, onCreated, initialCus
           tripType: v.tripType,
           pickup: { address: v.pickup.trim() },
           ...(hourly ? { rentalHours: Number(v.rentalHours) } : { drop: { address: v.drop.trim() } }),
+          ...(filledStops.length ? { stops: filledStops.map((address) => ({ address })) } : {}),
           pickupAt: pickupAtIso,
           ...(v.tripType === 'ROUND_TRIP' ? { returnAt: v.returnDate } : {}),
         });
@@ -221,7 +236,7 @@ export default function BookingFormDrawer({ open, onClose, onCreated, initialCus
       }
     }, 600);
     return () => clearTimeout(t);
-  }, [open, quoteReady, v.pickup, v.drop, v.tripType, v.returnDate, v.rentalHours, pickupAtIso, hourly]);
+  }, [open, quoteReady, v.pickup, v.drop, v.tripType, v.returnDate, v.rentalHours, pickupAtIso, hourly, stopsKey]);
 
   const classes = useMemo(() => {
     const list = catalogue.map((c) => ({ ...c, price: fares.byClass[c.value] ?? null }));
@@ -285,6 +300,13 @@ export default function BookingFormDrawer({ open, onClose, onCreated, initialCus
     if (!hourly && v.drop.trim().length < 3) e.drop = 'Enter the drop address';
     if (!pickupAtIso) e.when = 'Enter the pickup date and time';
     else if (new Date(pickupAtIso).getTime() < Date.now() - 5 * 60000) e.when = 'Pickup time is in the past';
+    if (stopsAllowed) {
+      v.stops.forEach((x, i) => { if (x.trim().length < 3) e[`stop${i}`] = 'Enter the stop address, or remove this stop'; });
+    }
+    if (needsDropDate) {
+      if (!v.dropDate) e.dropDate = 'Enter the date the trip reaches the final drop';
+      else if (v.dropDate < v.date) e.dropDate = 'Cannot be before the pickup date';
+    }
     if (v.tripType === 'ROUND_TRIP') {
       if (!v.returnDate) e.returnDate = 'Return date is required for a round trip';
       else if (v.returnDate < v.date) e.returnDate = 'Return date cannot be before the pickup date';
@@ -321,8 +343,10 @@ export default function BookingFormDrawer({ open, onClose, onCreated, initialCus
       tripType: v.tripType,
       pickup: { address: v.pickup.trim() },
       ...(hourly ? { rentalHours: Number(v.rentalHours) } : { drop: { address: v.drop.trim() } }),
+      ...(filledStops.length ? { stops: filledStops.map((address) => ({ address })) } : {}),
       pickupAt: pickupAtIso,
       ...(v.tripType === 'ROUND_TRIP' ? { returnAt: v.returnDate } : {}),
+      ...(needsDropDate ? { dropAt: v.dropDate } : {}),
       scheduled: true,
       paymentMode: v.paymentMode,
       ...(v.notes.trim() ? { specialRequests: v.notes.trim() } : {}),
@@ -470,10 +494,33 @@ export default function BookingFormDrawer({ open, onClose, onCreated, initialCus
               <Select value={v.rentalHours} onChange={(e) => set('rentalHours', e.target.value)} options={RENTAL_HOURS} searchable={false} />
             </FormField>
           ) : (
-            <FormField label={v.tripType === 'AIRPORT' ? 'Drop (airport or address)' : 'Drop'} required error={errors.drop}>
+            <>
+            {/* Multi-city: stops between pickup and the final drop, in travel order */}
+            {stopsAllowed && v.stops.map((stop, i) => (
+              <FormField key={i} label={`Stop ${i + 1}`} required error={errors[`stop${i}`]}>
+                <div className="flex items-start gap-2">
+                  <div className="flex-1 min-w-0">
+                    <PlaceInput value={stop} onChange={(x) => setStop(i, x)} placeholder="Search stop city or address" invalid={!!errors[`stop${i}`]} />
+                  </div>
+                  <button type="button" onClick={() => removeStop(i)} aria-label={`Remove stop ${i + 1}`} title="Remove stop"
+                    className="shrink-0 h-10 w-10 rounded-lg border flex items-center justify-center hover:bg-gray-50" style={{ borderColor: '#E5E7EB', color: '#6B7280' }}>
+                    <X size={16} />
+                  </button>
+                </div>
+              </FormField>
+            ))}
+            {stopsAllowed && v.stops.length < MAX_STOPS && (
+              <button type="button" onClick={addStop}
+                className="inline-flex items-center gap-1.5 text-sm font-semibold px-3 py-1.5 rounded-lg border border-dashed hover:bg-amber-50"
+                style={{ borderColor: '#D4A017', color: '#8A6500' }}>
+                <Plus size={15} /> {v.stops.length ? 'Add another stop' : 'Add stop (multi-city)'}
+              </button>
+            )}
+            <FormField label={v.tripType === 'AIRPORT' ? 'Drop (airport or address)' : (filledStops.length ? 'Final drop' : 'Drop')} required error={errors.drop}>
               <PlaceInput value={v.drop} onChange={(x) => set('drop', x)}
                 placeholder={v.tripType === 'AIRPORT' ? 'e.g. Kempegowda International Airport' : 'Search drop address'} invalid={!!errors.drop} />
             </FormField>
+            </>
           )}
           <div className="grid grid-cols-2 gap-3">
             <FormField label="Pickup date" required error={errors.when}>
@@ -483,6 +530,11 @@ export default function BookingFormDrawer({ open, onClose, onCreated, initialCus
               <Input type="time" value={v.time} onChange={(e) => set('time', e.target.value)} />
             </FormField>
           </div>
+          {needsDropDate && (
+            <FormField label="Reaches final drop on" required error={errors.dropDate} hint="A multi-city trip can end on a later day. Used for scheduling; it doesn't change the fare.">
+              <Input type="date" min={v.date || undefined} value={v.dropDate} onChange={(e) => set('dropDate', e.target.value)} />
+            </FormField>
+          )}
           {v.tripType === 'ROUND_TRIP' && (
             <FormField label="Return date" required error={errors.returnDate} hint="Date only; the fare counts calendar days.">
               <Input type="date" min={v.date || undefined} value={v.returnDate} onChange={(e) => set('returnDate', e.target.value)} />
