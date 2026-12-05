@@ -26,6 +26,7 @@ import { formatCurrency, formatDate, formatDateTime, titleCase } from '../../uti
 import { sameClass, alignClasses, fareBody, fareChoiceError } from '../../utils/vehicleClass';
 import { announceBookingChange, onBookingChange } from '../../utils/bookingSync';
 import FareChoice, { DEFAULT_FARE_CHOICE } from '../../components/booking/FareChoice';
+import BookingDocuments from '../../components/booking/BookingDocuments';
 
 // Helper: backend returns pickupAddress/dropAddress as { address: "..." } objects
 function addr(val) {
@@ -40,7 +41,8 @@ function addr(val) {
 const TRANSITION_BTN = {
   [BOOKING_STATUS.CONFIRMED]: { label: 'Confirm Booking',  icon: CheckCircle, variant: 'primary' },
   [BOOKING_STATUS.ALLOCATED]: { label: 'Assign Driver',    icon: Truck,       variant: 'primary', needsAssign: true },
-  [BOOKING_STATUS.EN_ROUTE]:  { label: 'Mark En Route',    icon: Navigation,  variant: 'primary' },
+  // Optional: the driver app goes straight to "Arrived at Pickup". Only for a driver without the app.
+  [BOOKING_STATUS.EN_ROUTE]:  { label: 'Mark En Route (optional)', icon: Navigation, variant: 'secondary' },
   [BOOKING_STATUS.ONGOING]:   { label: 'Start Trip',       icon: PlayCircle,  variant: 'primary' },
   [BOOKING_STATUS.COMPLETED]: { label: 'Complete Booking', icon: CheckCircle, variant: 'primary' },
   [BOOKING_STATUS.CANCELLED]: { label: 'Cancel Booking',   icon: XCircle,     variant: 'danger'  },
@@ -674,6 +676,9 @@ export default function BookingDetail() {
       ? [{ icon: Calendar, label: 'Return Date', value: formatDate(booking.returnAt, { timeZone: 'Asia/Kolkata' }) }]
       : []),
     ...(customerPhone ? [{ icon: Phone, label: 'Customer Phone', value: customerPhone }] : []),
+    // Notes typed when booking (website "Special Instructions", ERP "Notes") —
+    // also printed on the customer's ticket.
+    ...(booking.specialRequests ? [{ icon: ClipboardList, label: 'Special Instructions', value: booking.specialRequests }] : []),
   ];
 
   return (
@@ -835,6 +840,8 @@ export default function BookingDetail() {
                 </Button>
               </Card>
             )}
+
+            <BookingDocuments booking={booking} />
 
             <Card>
               <h3 className="font-bold text-sm mb-3" style={{ color: '#1F2937' }}>Finance</h3>
