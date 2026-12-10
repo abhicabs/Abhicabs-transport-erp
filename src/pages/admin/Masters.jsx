@@ -28,6 +28,7 @@ import { TRIP_TYPES } from '../../constants';
 import { vehicleCatalogService } from '../../services';
 import { surgeService } from '../../services/surgeService';
 import ServiceStatesTab from './ServiceStatesTab';
+import GaragesTab from './GaragesTab';
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Constants
@@ -1736,6 +1737,7 @@ export default function Masters() {
     { key: 'surge', label: 'Surge Pricing', icon: Zap },
     { key: 'routes', label: 'Route Surges', icon: MapPin },
     { key: 'states', label: 'Service States', icon: Globe },
+    { key: 'garages', label: 'Garages', icon: MapPin },
   ];
   return (
     <div>
@@ -1745,6 +1747,7 @@ export default function Masters() {
       {tab === 'surge' && <SurgePricingTab />}
       {tab === 'routes' && <RouteSurgeTab />}
       {tab === 'states' && <ServiceStatesTab />}
+      {tab === 'garages' && <GaragesTab />}
     </div>
   );
 }

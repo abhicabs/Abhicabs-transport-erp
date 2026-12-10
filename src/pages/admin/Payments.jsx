@@ -22,6 +22,8 @@ import { useApi } from '../../hooks/useApi';
 import { useToast } from '../../hooks/useToast';
 import { useAuth } from '../../hooks/useAuth';
 import { adminPaymentsService } from '../../services';
+import BookingPayments from '../../components/booking/BookingPayments';
+import BookingDocuments from '../../components/booking/BookingDocuments';
 import { formatCurrency, formatDateTime, titleCase } from '../../utils/formatters';
 import { PERMISSIONS } from '../../constants';
 import { dateFilterProps } from '../../utils/dateRange';
@@ -57,7 +59,8 @@ function extractUTR(raw) {
   const r = typeof raw === 'string' ? JSON.parse(raw) : raw;
   // Razorpay nests acquirer_data.utr or bank_transaction_id
   const acq = r?.payload?.payment?.entity?.acquirer_data || r?.acquirer_data || {};
-  return acq.utr || acq.bank_transaction_id || acq.rrn || r?.utr || r?.bank_transaction_id || null;
+  // r.reference: a payment taken directly and recorded by staff (UTR / txn id they typed)
+  return acq.utr || acq.bank_transaction_id || acq.rrn || r?.utr || r?.bank_transaction_id || r?.reference || null;
 }
 
 function extractBankRef(raw) {
@@ -178,13 +181,13 @@ function PaymentsTab() {
                 <PaymentDetailRow label="Bank / VPA" value={bankRef} mono />
                 <PaymentDetailRow label="Provider" value={titleCase(r.provider || '—')} />
                 <PaymentDetailRow label="Method" value={titleCase(r.method || '—')} />
-                <PaymentDetailRow label="Collection Type" value={r.collectionType === 'LINK' ? 'Payment Link' : r.collectionType === 'QR' ? 'QR Code' : r.collectionType || 'Checkout'} />
+                <PaymentDetailRow label="Collection Type" value={r.collectionType === 'LINK' ? 'Payment Link' : r.collectionType === 'QR' ? 'QR Code' : r.collectionType === 'MANUAL' ? 'Taken directly — recorded by staff' : r.collectionType || 'Checkout'} />
               </div>
               <div>
                 <PaymentDetailRow label="Purpose" value={PURPOSE_LABELS[r.purpose] || titleCase(r.purpose || '—')} />
                 <PaymentDetailRow label="Amount" value={formatCurrency(r.amount)} />
                 <PaymentDetailRow label="Status" value={titleCase(r.status || '—')} />
-                <PaymentDetailRow label="Description" value={r.description} />
+                <PaymentDetailRow label={r.collectionType === 'MANUAL' ? 'Note' : 'Description'} value={r.description} />
                 <PaymentDetailRow label="Paid At" value={r.paidAt ? formatDateTime(r.paidAt) : '—'} />
                 <PaymentDetailRow label="Created" value={formatDateTime(r.createdAt)} />
                 {r.shareUrl && <PaymentDetailRow label="Share URL" value={r.shareUrl} />}
@@ -1132,19 +1135,92 @@ const TABS = [
   { key: 'refunds', label: 'Refunds' },
 ];
 
+/**
+ * Payments → "Record payment": money taken directly (cash, UPI, bank
+ * transfer, card) against a booking number, with a note — then the ticket,
+ * payment receipt or invoice for that booking, all in one window. The same
+ * Payments and Documents cards as the booking page, so both places behave
+ * identically.
+ */
+function RecordPaymentDialog({ open, onClose, onRecorded }) {
+  const { hasPermission } = useAuth();
+  const [num, setNum] = useState('');
+  const [booking, setBooking] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+
+  useEffect(() => { if (open) { setNum(''); setBooking(null); setErr(''); } }, [open]);
+
+  const lookup = async (value = num) => {
+    const n = value.trim();
+    if (!n) { setErr('Enter a booking number.'); return; }
+    setBusy(true); setErr('');
+    try {
+      setBooking(await adminPaymentsService.findBookingByNumber(n.toUpperCase()));
+    } catch (e) {
+      setBooking(null);
+      setErr(e?.message || 'No booking with that number');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={onClose} title="Record payment" size="lg"
+      footer={<Button variant="secondary" size="sm" onClick={onClose}>Done</Button>}>
+      <div className="space-y-4">
+        <div className="flex gap-2 items-end">
+          <div className="flex-1">
+            <FormField label="Booking number" hint="e.g. ABH-2026-000123 — as on the customer's ticket." error={err || undefined}>
+              <Input value={num} placeholder="ABH-2026-000123" onChange={(e) => { setNum(e.target.value); setErr(''); }}
+                onKeyDown={(e) => { if (e.key === 'Enter') lookup(); }} />
+            </FormField>
+          </div>
+          <Button variant="secondary" icon={Search} loading={busy} onClick={() => lookup()} style={{ marginBottom: err ? 22 : 4 }}>Find</Button>
+        </div>
+
+        {booking && (
+          <>
+            <div className="rounded-lg p-3" style={{ background: '#F9FAFB', border: '1px solid #F3F4F6' }}>
+              <p className="text-sm font-bold" style={{ color: '#1F2937' }}>
+                {booking.bookingNumber} · {booking.guestName || booking.customer?.user?.name || 'Customer'}
+                <span className="text-xs font-semibold ml-2" style={{ color: '#6B7280' }}>{titleCase(String(booking.status || '').replace(/_/g, ' '))}</span>
+              </p>
+              <p className="text-xs mt-0.5" style={{ color: '#6B7280' }}>
+                {booking.pickupAddress}{booking.dropAddress ? ` → ${booking.dropAddress}` : ''} · {formatDateTime(booking.pickupAt)}
+              </p>
+            </div>
+            <BookingPayments booking={booking} canRecord={hasPermission('PAYMENT_MANAGE')}
+              onChanged={() => { lookup(booking.bookingNumber); onRecorded?.(); }} />
+            <BookingDocuments booking={booking} />
+          </>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
 export default function Payments() {
   const [activeTab, setActiveTab] = useState('payments');
+  const [recordOpen, setRecordOpen] = useState(false);
+  const [listKey, setListKey] = useState(0);
+  const { hasPermission } = useAuth();
 
   return (
     <div>
       <PageHeader
         title="Payments"
         description="All payment records, Razorpay payment links, driver cash-handover reconciliation, and refunds."
+        actions={hasPermission('PAYMENT_MANAGE') ? (
+          <Button icon={Plus} onClick={() => setRecordOpen(true)}>Record payment</Button>
+        ) : null}
       />
+      <RecordPaymentDialog open={recordOpen} onClose={() => setRecordOpen(false)}
+        onRecorded={() => setListKey((k) => k + 1)} />
 
       <PageTabs tabs={TABS} value={activeTab} onChange={setActiveTab} />
 
-      {activeTab === 'payments'       && <PaymentsTab />}
+      {activeTab === 'payments'       && <PaymentsTab key={listKey} />}
       {activeTab === 'payment-links'  && <PaymentLinksTab />}
       {activeTab === 'cash-handovers' && <CashHandoversTab />}
       {activeTab === 'refunds'        && <RefundsTab />}

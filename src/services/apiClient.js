@@ -140,7 +140,7 @@ function unwrap(json) {
   return json;
 }
 
-async function request(path, { method = 'GET', body, params, timeout = DEFAULT_TIMEOUT, retry = 0, _retried = false } = {}) {
+async function request(path, { method = 'GET', body, params, headers: extraHeaders = null, timeout = DEFAULT_TIMEOUT, retry = 0, _retried = false } = {}) {
   const url = new URL(API_BASE_URL + path, window.location.origin);
   if (params) {
     Object.entries(params).forEach(([k, v]) => {
@@ -167,7 +167,8 @@ async function request(path, { method = 'GET', body, params, timeout = DEFAULT_T
   // multipart boundary itself only when it sets that header, so setting it
   // by hand breaks the upload silently on the server side.
   const isFormData = typeof FormData !== 'undefined' && body instanceof FormData;
-  const headers = isFormData ? {} : { 'Content-Type': 'application/json' };
+  // Extra headers a caller asks for (e.g. Idempotency-Key on money-moving POSTs).
+  const headers = { ...(extraHeaders || {}), ...(isFormData ? {} : { 'Content-Type': 'application/json' }) };
   const token = getToken();
   if (token) headers.Authorization = `Bearer ${token}`;
 
@@ -188,7 +189,7 @@ async function request(path, { method = 'GET', body, params, timeout = DEFAULT_T
 
       if (res.status === 401 && !_retried && getRefreshToken()) {
         await refreshAccessToken();
-        return request(path, { method, body, params, timeout, retry, _retried: true });
+        return request(path, { method, body, params, headers: extraHeaders, timeout, retry, _retried: true });
       }
       // FIX: 401/403/409 used to throw a hardcoded generic message and never
       // even looked at the response body — so whatever specific, useful

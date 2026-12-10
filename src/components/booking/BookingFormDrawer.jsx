@@ -42,12 +42,28 @@ const TRIP_TYPES = [
   { value: 'AIRPORT',    label: 'Airport' },
   { value: 'HOURLY',     label: 'Rental' },
 ];
+/*
+ * How km are counted. Garage to garage also charges the run from the city's
+ * garage to the pickup and from the drop back to the garage — the backend
+ * measures both legs and prices them in (Masters → Garages sets each garage).
+ * Not offered for rentals, which are priced by package.
+ */
+const KM_BASES = [
+  { value: 'POINT_TO_POINT',   label: 'Point to point' },
+  { value: 'GARAGE_TO_GARAGE', label: 'Garage to garage' },
+];
 const PAYMENT_MODES = [
   { value: 'ZERO',    label: 'Pay on trip (cash / UPI to driver)' },
   { value: 'PARTIAL', label: 'Partial advance (payment link)' },
   { value: 'FULL',    label: 'Full payment now (payment link)' },
 ];
-const RENTAL_HOURS = [2, 4, 6, 8, 10, 12].map((h) => ({ value: String(h), label: `${h} hours` }));
+/*
+ * Rental durations come from the rental PACKAGES the city actually sells
+ * (GET /fares/rental-packages), not a fixed list. The old list offered 2, 6
+ * and 10 hours too, which have no package, so those choices could not be
+ * priced. This is only the fallback for when the packages can't be loaded.
+ */
+const FALLBACK_RENTAL_HOURS = [4, 8, 12].map((h) => ({ value: String(h), label: `${h} hours` }));
 // Multi-city: stops between pickup and drop, as on the website and the rider app.
 // One-way and round trips only (a rental has no route; an airport run is A→B).
 // Same limit as the website's booking form; the backend accepts up to 10.
@@ -64,7 +80,7 @@ function defaultWhen() {
 }
 
 const EMPTY = () => ({
-  tripType: 'ONE_WAY', pickup: '', drop: '', ...defaultWhen(), returnDate: '', rentalHours: '4',
+  tripType: 'ONE_WAY', kmBasis: 'POINT_TO_POINT', pickup: '', drop: '', ...defaultWhen(), returnDate: '', rentalHours: '4',
   stops: [], dropDate: '', // multi-city stops (addresses) · the date a one-way multi-city trip ends
   vehicleClass: '', paymentMode: 'ZERO', notes: '',
   otherTraveller: false, travellerName: '', travellerPhone: '', confirmNow: true,
@@ -212,6 +228,37 @@ export default function BookingFormDrawer({ open, onClose, onCreated, initialCus
   }, [v.date, v.time]);
 
   const [fares, setFares] = useState({ status: 'idle', byClass: {}, cityId: null, km: null, error: null });
+
+  // Rental durations on sale in this city: one choice per package length,
+  // labelled with its included km when every class shares it ("4 hours · 40 km").
+  const [rentalHours, setRentalHours] = useState(FALLBACK_RENTAL_HOURS);
+  const rentalCityId = fares.cityId || DEFAULT_CITY_ID;
+  useEffect(() => {
+    if (!open || !hourly) return undefined;
+    let gone = false;
+    apiClient.get('/fares/rental-packages', { params: { cityId: rentalCityId } })
+      .then((res) => {
+        const pkgs = (res?.packages || res?.data?.packages || []).filter((p) => Number(p.includedHours) > 0);
+        if (gone || !pkgs.length) return;
+        const byHours = new Map();
+        for (const p of pkgs) {
+          const h = Number(p.includedHours);
+          if (!byHours.has(h)) byHours.set(h, new Set());
+          byHours.get(h).add(Number(p.includedKm));
+        }
+        const opts = [...byHours.entries()].sort((a, b) => a[0] - b[0]).map(([h, kms]) => ({
+          value: String(h),
+          label: kms.size === 1 ? `${h} hours · ${[...kms][0]} km` : `${h} hours`,
+        }));
+        setRentalHours(opts);
+        // A duration this city doesn't sell can't stay selected.
+        setV((s) => (opts.some((o) => o.value === s.rentalHours) ? s : { ...s, rentalHours: opts[0].value }));
+      })
+      .catch(() => {});
+    return () => { gone = true; };
+  }, [open, hourly, rentalCityId]);
+
+  const garageToGarage = !hourly && v.kmBasis === 'GARAGE_TO_GARAGE';
   const quoteReady = Boolean(v.pickup.trim().length >= 3 && (hourly || v.drop.trim().length >= 3) && pickupAtIso
     && (v.tripType !== 'ROUND_TRIP' || v.returnDate));
   useEffect(() => {
@@ -227,16 +274,21 @@ export default function BookingFormDrawer({ open, onClose, onCreated, initialCus
           ...(filledStops.length ? { stops: filledStops.map((address) => ({ address })) } : {}),
           pickupAt: pickupAtIso,
           ...(v.tripType === 'ROUND_TRIP' ? { returnAt: v.returnDate } : {}),
+          ...(garageToGarage ? { kmBasis: 'GARAGE_TO_GARAGE' } : {}),
         });
         const byClass = {};
         for (const o of res?.options || []) byClass[o.vehicleClass] = Number(o.tax?.payable ?? o.payable ?? o.total) || null;
-        setFares({ status: 'ready', byClass, cityId: res?.trip?.cityId || null, km: res?.trip?.totalKm ?? null, error: null });
+        setFares({
+          status: 'ready', byClass, cityId: res?.trip?.cityId || null, km: res?.trip?.totalKm ?? null, error: null,
+          // Garage to garage: where the extra km came from, shown under the toggle.
+          tripKm: res?.trip?.tripKm ?? null, garageKm: res?.trip?.garageKm ?? 0, garage: res?.trip?.garage || null,
+        });
       } catch (e) {
         setFares({ status: 'error', byClass: {}, cityId: null, km: null, error: e.message || 'Could not price this trip' });
       }
     }, 600);
     return () => clearTimeout(t);
-  }, [open, quoteReady, v.pickup, v.drop, v.tripType, v.returnDate, v.rentalHours, pickupAtIso, hourly, stopsKey]);
+  }, [open, quoteReady, v.pickup, v.drop, v.tripType, v.returnDate, v.rentalHours, pickupAtIso, hourly, stopsKey, garageToGarage]);
 
   const classes = useMemo(() => {
     const list = catalogue.map((c) => ({ ...c, price: fares.byClass[c.value] ?? null }));
@@ -347,6 +399,7 @@ export default function BookingFormDrawer({ open, onClose, onCreated, initialCus
       pickupAt: pickupAtIso,
       ...(v.tripType === 'ROUND_TRIP' ? { returnAt: v.returnDate } : {}),
       ...(needsDropDate ? { dropAt: v.dropDate } : {}),
+      ...(garageToGarage ? { kmBasis: 'GARAGE_TO_GARAGE' } : {}),
       scheduled: true,
       paymentMode: v.paymentMode,
       ...(v.notes.trim() ? { specialRequests: v.notes.trim() } : {}),
@@ -486,12 +539,22 @@ export default function BookingFormDrawer({ open, onClose, onCreated, initialCus
         <section className="space-y-3">
           <p className="text-xs font-bold uppercase" style={sectionTitle}>Trip</p>
           <Segmented value={v.tripType} onChange={(t) => set('tripType', t)} options={TRIP_TYPES} />
+          {!hourly && (
+            <FormField label="Km counted"
+              hint={garageToGarage
+                ? (fares.status === 'ready' && fares.garage
+                  ? `${fares.garage.toPickupKm} km garage → pickup + ${fares.tripKm} km trip + ${fares.garage.backToGarageKm} km ${fares.garage.backFrom} → garage = ${Math.round(fares.km)} km. Shown on the ticket and invoice.`
+                  : "From the city's garage to the pickup, through the trip, and back to the garage. Shown on the ticket and invoice.")
+                : 'From the pickup point to the drop point (and back, for a round trip).'}>
+              <Segmented value={v.kmBasis} onChange={(k) => set('kmBasis', k)} options={KM_BASES} />
+            </FormField>
+          )}
           <FormField label="Pickup" required error={errors.pickup}>
             <PlaceInput value={v.pickup} onChange={(x) => set('pickup', x)} placeholder="Search pickup address" invalid={!!errors.pickup} />
           </FormField>
           {hourly ? (
             <FormField label="Rental duration" hint="The car stays with the customer; no fixed drop.">
-              <Select value={v.rentalHours} onChange={(e) => set('rentalHours', e.target.value)} options={RENTAL_HOURS} searchable={false} />
+              <Select value={v.rentalHours} onChange={(e) => set('rentalHours', e.target.value)} options={rentalHours} searchable={false} />
             </FormField>
           ) : (
             <>
