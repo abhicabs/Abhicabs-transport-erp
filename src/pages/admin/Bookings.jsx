@@ -300,9 +300,14 @@ export default function Bookings() {
     },
   ];
 
-  const handleCreated = (booking, { confirmed, discount } = {}) => {
+  const handleCreated = (booking, { confirmed, discount, payRequest } = {}) => {
     const off = discount ? `, ${formatCurrency(Number(discount))} discount` : '';
-    toast.success(`${booking?.bookingNumber || 'Booking'} created${confirmed ? ' and confirmed' : ' (Pending)'}${off}`);
+    const kind = payRequest?.kind === 'QR' ? 'UPI QR' : 'payment link';
+    const sent = payRequest?.ok ? `. ${formatCurrency(payRequest.amount)} ${kind} sent to the customer` : '';
+    toast.success(`${booking?.bookingNumber || 'Booking'} created${confirmed ? ' and confirmed' : ' (Pending)'}${off}${sent}`);
+    if (payRequest && !payRequest.ok) {
+      toast.error(`The ${kind} was not sent (${payRequest.error}). Open the booking → Payments → Send link / QR.`);
+    }
     list.reload();
   };
 

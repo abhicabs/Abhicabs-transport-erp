@@ -54,9 +54,22 @@ const KM_BASES = [
 ];
 const PAYMENT_MODES = [
   { value: 'ZERO',    label: 'Pay on trip (cash / UPI to driver)' },
-  { value: 'PARTIAL', label: 'Partial advance (payment link)' },
-  { value: 'FULL',    label: 'Full payment now (payment link)' },
+  { value: 'PARTIAL', label: 'Partial advance now' },
+  { value: 'FULL',    label: 'Full payment now' },
 ];
+/*
+ * Partial / full payment: what to send the customer as soon as the booking is
+ * created. Before, choosing "payment link" here only labelled the booking —
+ * nothing was sent, and staff had to find the booking and send one by hand.
+ * The same backend calls as the booking page's "Send link / QR".
+ */
+const PAY_REQUESTS = [
+  { value: 'LINK', label: 'Razorpay link' },
+  { value: 'QR',   label: 'UPI QR code' },
+  { value: 'NONE', label: "Don't send now" },
+];
+// Prefill for the advance (the backend's default advance is 25%); staff can change it.
+const DEFAULT_ADVANCE_PCT = 25;
 /*
  * Rental durations come from the rental PACKAGES the city actually sells
  * (GET /fares/rental-packages), not a fixed list. The old list offered 2, 6
@@ -83,6 +96,7 @@ const EMPTY = () => ({
   tripType: 'ONE_WAY', kmBasis: 'POINT_TO_POINT', pickup: '', drop: '', ...defaultWhen(), returnDate: '', rentalHours: '4',
   stops: [], dropDate: '', // multi-city stops (addresses) · the date a one-way multi-city trip ends
   vehicleClass: '', paymentMode: 'ZERO', notes: '',
+  payRequest: 'LINK', payAmount: '', paySms: true, payEmail: true, payWhatsApp: true,
   otherTraveller: false, travellerName: '', travellerPhone: '', confirmNow: true,
   // Discount: 'NONE' | 'PROMO' (an existing promo code) | 'CUSTOM' (staff gives ₹ or % off)
   discountMode: 'NONE', promoCode: '', customType: 'FLAT', customValue: '', customReason: '',
@@ -321,6 +335,7 @@ export default function BookingFormDrawer({ open, onClose, onCreated, initialCus
   };
   const cancelOverride = () => setV((x) => ({ ...x, fareOverride: false, manualFare: '', manualReason: '' }));
   const [promoCheck, setPromoCheck] = useState(null); // { ok, amount, payable, reason, code }
+
   const [checkingPromo, setCheckingPromo] = useState(false);
   useEffect(() => { setPromoCheck(null); }, [v.promoCode, v.vehicleClass, selectedPrice, v.discountMode]);
 
@@ -344,6 +359,18 @@ export default function BookingFormDrawer({ open, onClose, onCreated, initialCus
     return Math.round(amt * 100) / 100;
   }, [v.customValue, v.customType, selectedPrice]);
 
+  // What the customer will be asked to pay, for the payment request preview.
+  // The exact figure is the created booking's fare, which is what is sent.
+  const expectedTotal = (() => {
+    if (overriding && Number(v.manualFare) > 0) return Number(v.manualFare);
+    if (selectedPrice == null) return null;
+    const off = v.discountMode === 'PROMO' ? Number(promoCheck?.ok ? promoCheck.amount || 0 : 0)
+      : v.discountMode === 'CUSTOM' ? Number(customAmount || 0) : 0;
+    return Math.max(0, Number(selectedPrice) - off);
+  })();
+  const defaultAdvance = expectedTotal != null ? Math.round((expectedTotal * DEFAULT_ADVANCE_PCT) / 100) : null;
+  const wantsRequest = v.paymentMode !== 'ZERO' && v.payRequest !== 'NONE';
+
   // ── Submit ─────────────────────────────────────────────────────────────
   const validate = () => {
     const e = {};
@@ -364,6 +391,11 @@ export default function BookingFormDrawer({ open, onClose, onCreated, initialCus
       else if (v.returnDate < v.date) e.returnDate = 'Return date cannot be before the pickup date';
     }
     if (!v.vehicleClass) e.vehicleClass = 'Choose a vehicle';
+    if (v.paymentMode === 'PARTIAL' && v.payRequest !== 'NONE' && v.payAmount !== '') {
+      const a = Number(v.payAmount);
+      if (!(a > 0)) e.payAmount = 'Enter the advance amount, or leave it empty for the default';
+      else if (expectedTotal != null && a > expectedTotal) e.payAmount = `The fare is ${formatCurrency(expectedTotal)} — choose Full payment to ask for all of it`;
+    }
     if (!overriding && v.discountMode === 'PROMO' && v.promoCode.trim().length < 3) e.promoCode = 'Enter the promo code';
     if (!overriding && v.discountMode === 'CUSTOM') {
       const val = Number(v.customValue);
@@ -444,8 +476,30 @@ export default function BookingFormDrawer({ open, onClose, onCreated, initialCus
           confirmed = true;
         } catch { /* created; it can still be confirmed from the list */ }
       }
+      // Partial / full payment: send the link or QR straight away. The booking
+      // exists either way — a failed send is reported, and can be redone from
+      // the booking page (Payments → Send link / QR).
+      let payRequest = null;
+      if (wantsRequest && booking?.id) {
+        const fare = Number(booking.estimatedFare ?? expectedTotal ?? 0);
+        const typed = Number(v.payAmount);
+        const amount = v.paymentMode === 'FULL' ? fare : Math.min(fare, typed > 0 ? typed : (defaultAdvance || 0));
+        const isLink = v.payRequest === 'LINK';
+        try {
+          const res = await apiClient.post(`/admin/payments/bookings/${booking.id}/${isLink ? 'link' : 'qr'}`, {
+            purpose: v.paymentMode === 'FULL' ? 'FULL' : 'ADVANCE',
+            amount: (Math.round(amount * 100) / 100).toFixed(2),
+            sendWhatsApp: !!v.payWhatsApp,
+            expiresInHours: 72,
+            ...(isLink ? { notifyBySms: !!v.paySms, notifyByEmail: !!v.payEmail } : {}),
+          }, { headers: { 'Idempotency-Key': `create-${booking.id}-${v.payRequest}` } });
+          payRequest = { ok: true, kind: v.payRequest, amount, payment: res?.payment || null };
+        } catch (err) {
+          payRequest = { ok: false, kind: v.payRequest, amount, error: err?.message || 'could not be sent' };
+        }
+      }
       const discount = booking?.fareBasis?.discount?.amount ?? (v.discountMode === 'CUSTOM' ? customAmount : promoCheck?.amount) ?? null;
-      onCreated?.(booking, { confirmed, discount: !overriding && v.discountMode !== 'NONE' ? discount : null });
+      onCreated?.(booking, { confirmed, discount: !overriding && v.discountMode !== 'NONE' ? discount : null, payRequest });
       onClose();
     } catch (e) {
       // The booking failed: retire the one-use code so it can't be used later.
@@ -751,6 +805,34 @@ export default function BookingFormDrawer({ open, onClose, onCreated, initialCus
           <FormField label="Payment">
             <Select value={v.paymentMode} onChange={(e) => set('paymentMode', e.target.value)} options={PAYMENT_MODES} searchable={false} />
           </FormField>
+          {v.paymentMode !== 'ZERO' && (
+            <div className="rounded-lg p-3 space-y-3" style={{ background: '#FFFBEB', border: '1px solid #FDE68A' }}>
+              <FormField label="Send payment request" hint="Sent as soon as the booking is created. You can also send or change it later from the booking.">
+                <Segmented value={v.payRequest} onChange={(k) => set('payRequest', k)} options={PAY_REQUESTS} />
+              </FormField>
+              {v.payRequest !== 'NONE' && (
+                <>
+                  {v.paymentMode === 'PARTIAL' ? (
+                    <FormField label="Advance amount (₹)" error={errors.payAmount}
+                      hint={defaultAdvance != null ? `Leave empty for ${DEFAULT_ADVANCE_PCT}% (${formatCurrency(defaultAdvance)}). Fare ${formatCurrency(expectedTotal)}.` : 'Choose a vehicle to see the fare.'}>
+                      <Input type="number" min="1" step="1" value={v.payAmount} placeholder={defaultAdvance != null ? String(defaultAdvance) : ''}
+                        onChange={(e) => set('payAmount', e.target.value)} />
+                    </FormField>
+                  ) : (
+                    <p className="text-sm" style={{ color: '#111' }}>
+                      Full fare: <strong>{expectedTotal != null ? formatCurrency(expectedTotal) : '—'}</strong>
+                    </p>
+                  )}
+                  <div className="flex flex-wrap gap-x-4 gap-y-1.5 text-sm" style={{ color: '#111' }}>
+                    {v.payRequest === 'LINK' && <label className="flex items-center gap-1.5"><input type="checkbox" checked={v.paySms} onChange={(e) => set('paySms', e.target.checked)} />SMS</label>}
+                    {v.payRequest === 'LINK' && <label className="flex items-center gap-1.5"><input type="checkbox" checked={v.payEmail} onChange={(e) => set('payEmail', e.target.checked)} />Email</label>}
+                    <label className="flex items-center gap-1.5"><input type="checkbox" checked={v.payWhatsApp} onChange={(e) => set('payWhatsApp', e.target.checked)} />WhatsApp</label>
+                    <span className="text-xs self-center" style={{ color: '#6B7280' }}>· valid 3 days</span>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
           <FormField label="Notes for the driver / team" hint="Optional: luggage, child seat, landmark…">
             <Textarea rows={2} value={v.notes} onChange={(e) => set('notes', e.target.value)} />
           </FormField>

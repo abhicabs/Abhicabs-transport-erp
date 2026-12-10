@@ -11,6 +11,7 @@ import Alert from '../ui/Alert';
 import { apiClient } from '../../services/apiClient';
 import { useToast } from '../../hooks/useToast';
 import { formatCurrency, formatDateTime } from '../../utils/formatters';
+import PaymentRequests from './PaymentRequests';
 
 /**
  * Payments on one booking — what has been paid, how, and what is still due —
@@ -145,7 +146,9 @@ export default function BookingPayments({ booking, canRecord, onChanged }) {
   const load = useCallback(async () => {
     try {
       const res = await apiClient.get(`/admin/payments/bookings/${booking.id}/payments`);
-      setItems((res?.items || res?.data?.items || []).filter((p) => p.status !== 'FAILED' && p.purpose !== 'REFUND'));
+      // Money actually received. Links/QRs still waiting (or expired/cancelled)
+      // are listed under "Payment requests" instead.
+      setItems((res?.items || res?.data?.items || []).filter((p) => ['CAPTURED', 'PARTIALLY_PAID', 'REFUNDED'].includes(p.status) && p.purpose !== 'REFUND'));
     } catch {
       setItems([]);
     }
@@ -206,6 +209,9 @@ export default function BookingPayments({ booking, canRecord, onChanged }) {
           })}
         </ul>
       )}
+
+      <PaymentRequests booking={booking} due={due} canManage={canRecord} refreshKey={booking.advancePaid}
+        onChanged={() => { load(); onChanged?.(); }} />
 
       {open && (
         <RecordPaymentModal open={open} onClose={() => setOpen(false)} booking={booking} due={due}
